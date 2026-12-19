@@ -139,4 +139,12 @@ psql "$DATABASE_URL" -c "
   where id = $LOG_ID
 "
 
+# In CI, hand the import details to the workflow step that commits the sync history.
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  {
+    echo "feed_version=$FEED_VERSION"
+    echo "zip_sha256=$NEW_SHA"
+  } >> "$GITHUB_OUTPUT"
+fi
+
 echo "Done"

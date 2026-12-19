@@ -5,6 +5,9 @@ on:
     - cron: '0 3 * * *'   # 03:00 UTC: GTT publishes ~01:15 UTC, the HA mirror checks hourly
   workflow_dispatch:       # manual trigger
 
+permissions:
+  contents: write          # the last step commits etl/sync_history.csv
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -20,7 +23,36 @@ jobs:
           sudo apt-get install -y postgresql-client-17 unzip
 
       - name: Run ETL
+        id: etl
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
           GTFS_MIRROR_URL: https://rgiqoqmdffwtkwagnydf.supabase.co/storage/v1/object/public/gtfs
         run: ./etl/run.sh
+
+      # GitHub disables scheduled workflows after 60 days without repository activity.
+      # Committing each import keeps the schedule alive; when nothing was imported (feed
+      # unchanged or ETL failed) a heartbeat is committed once the last commit is 30 days old.
+      - name: Record sync history
+        if: always()
+        env:
+          FEED_VERSION: ${{ steps.etl.outputs.feed_version }}
+          ZIP_SHA256: ${{ steps.etl.outputs.zip_sha256 }}
+        run: |
+          if [ -n "$ZIP_SHA256" ]; then
+            EVENT=import
+            MESSAGE="Record GTFS import $FEED_VERSION"
+          elif [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $((30 * 86400)) ]; then
+            EVENT=heartbeat
+            MESSAGE="Record GTFS sync heartbeat"
+          else
+            echo "No import and the last commit is recent, nothing to record"
+            exit 0
+          fi
+          echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),$EVENT,$FEED_VERSION,${ZIP_SHA256:0:12}" >> etl/sync_history.csv
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add etl/sync_history.csv
+          git commit -m "$MESSAGE"
+          # main may have moved while the ETL was running
+          git pull --rebase origin main
+          git push origin HEAD:main
